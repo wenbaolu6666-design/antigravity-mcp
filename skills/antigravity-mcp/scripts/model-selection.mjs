@@ -1,6 +1,97 @@
 import { execFileSync } from "node:child_process";
+import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
+import path from "node:path";
 
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+
+const NODE_SCRIPT_EXT = /\.(?:mjs|cjs|js)$/i;
+const WIN_NATIVE_EXT = /\.(?:exe|com)$/i;
+const WIN_BATCH_EXT = /\.(?:cmd|bat)$/i;
+
+/**
+ * 检查目标文件是否为带 Node shebang 的脚本文件，以支持 Windows 下无后缀测试桩或跨平台脚本直接运行。
+ */
+function isNodeShebangFile(candidate) {
+  let fd;
+  try {
+    if (!statSync(candidate).isFile()) return false;
+    fd = openSync(candidate, "r");
+    const buf = Buffer.alloc(160);
+    const bytes = readSync(fd, buf, 0, buf.length, 0);
+    if (bytes < 2 || buf[0] !== 0x23 || buf[1] !== 0x21) return false;
+    const firstLine = buf.subarray(0, bytes).toString("utf8").split(/\r?\n/, 1)[0] ?? "";
+    return /\bnode(?:\.exe)?\b/i.test(firstLine);
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // 忽略关闭异常
+      }
+    }
+  }
+}
+
+/**
+ * 在 Windows 下按 PATH 目录顺序解析裸命令，避免跳过前置目录中的测试脚本而穿透调用系统真实 agy.exe。
+ */
+function findOnWindowsPath(name, env) {
+  const rawPath = env.PATH ?? env.Path ?? process.env.PATH ?? process.env.Path ?? "";
+  for (const entry of rawPath.split(path.delimiter)) {
+    const dir = entry.trim().replace(/^"(.*)"$/, "$1");
+    if (!dir) continue;
+    const hasExt = path.extname(name) !== "";
+    const candidates = hasExt
+      ? [path.join(dir, name)]
+      : [
+          path.join(dir, `${name}.exe`),
+          path.join(dir, `${name}.com`),
+          path.join(dir, `${name}.cmd`),
+          path.join(dir, `${name}.bat`),
+          path.join(dir, `${name}.mjs`),
+          path.join(dir, `${name}.cjs`),
+          path.join(dir, `${name}.js`),
+          path.join(dir, name),
+        ];
+    for (const candidate of candidates) {
+      try {
+        if (existsSync(candidate) && statSync(candidate).isFile()) {
+          return candidate;
+        }
+      } catch {
+        // 忽略不可访问目录
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * 解析 agy 可执行命令与参数，优先读取 AGY_PATH 并兼容 Windows 脚本与批处理调用。
+ */
+export function resolveAgyCommand(args, env = process.env) {
+  let target = env.AGY_PATH || "agy";
+  const isBareCommand = !target.includes("/") && !target.includes("\\");
+  if (process.platform === "win32" && isBareCommand) {
+    const found = findOnWindowsPath(target, env);
+    if (found) target = found;
+  }
+  if (NODE_SCRIPT_EXT.test(target)) {
+    return { file: process.execPath, args: [target, ...args] };
+  }
+  if (process.platform === "win32") {
+    if (WIN_BATCH_EXT.test(target)) {
+      const comspec = env.ComSpec || process.env.ComSpec || "cmd.exe";
+      return { file: comspec, args: ["/d", "/s", "/c", target, ...args] };
+    }
+    if (!WIN_NATIVE_EXT.test(target) && isNodeShebangFile(target)) {
+      return { file: process.execPath, args: [target, ...args] };
+    }
+  }
+  return { file: target, args };
+}
 
 /** Standalone relay capability parser; ids are opaque and come only from agy models. */
 export function parseModels(output) {
@@ -79,12 +170,14 @@ export function resolveModel(requestedModel, requestedEffort, models) {
 
 export function selectModel(opts, timeoutMs) {
   if (!opts.model && !opts.effort) return { model: null, effort: null };
-  const listing = execFileSync("agy", ["models"], {
+  const resolved = resolveAgyCommand(["models"]);
+  const listing = execFileSync(resolved.file, resolved.args, {
     cwd: opts.cd,
     timeout: Math.min(timeoutMs, 10_000),
     killSignal: "SIGKILL",
     stdio: ["ignore", "pipe", "pipe"],
     maxBuffer: 1024 * 1024,
+    windowsHide: true,
   });
   const models = parseModels(listing.toString());
   if (!models.length)

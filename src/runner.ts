@@ -1,5 +1,6 @@
-import { execFile, spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import type { Confinement } from "./confine.js";
+import { resolveExecutable } from "./exec-resolve.js";
 import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { rm, stat } from "node:fs/promises";
 import { StringDecoder } from "node:string_decoder";
@@ -163,14 +164,18 @@ export function appendTail(
  */
 export const MAX_PROMPT_BYTES = 128 * 1024 - 1;
 
-// Windows 下终止整个子进程树需通过无窗口 taskkill /T，并同步调用 fallbackKill 确保 process.exit 阶段也能立即终止主进程；POSIX 下使用负 PID 进程组信号
+// Windows 下同步调用无窗 taskkill /T /F 终止整个子进程树，确保 process.exit 阶段与文件清理前句柄彻底释放；POSIX 下使用负 PID 进程组信号
 function killProcessGroup(pid: number, signal: NodeJS.Signals, fallbackKill: () => void): void {
   if (process.platform === "win32") {
-    execFile("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, () => {});
+    spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
+      windowsHide: true,
+      stdio: "ignore",
+      timeout: 3000,
+    });
     try {
       fallbackKill();
     } catch {
-      // already gone
+      // 进程已退出
     }
     return;
   }
@@ -181,7 +186,7 @@ function killProcessGroup(pid: number, signal: NodeJS.Signals, fallbackKill: () 
     try {
       fallbackKill();
     } catch {
-      // already gone
+      // 进程已退出
     }
   }
 }
@@ -189,11 +194,13 @@ function killProcessGroup(pid: number, signal: NodeJS.Signals, fallbackKill: () 
 const spawnDetached: SpawnAgy = (file, args, opts) => {
   // Windows 下不可设 detached: true（DETACHED_PROCESS 会抵消 CREATE_NO_WINDOW 的隐藏控制台，
   // 导致 agy 拉起的全部 MCP/git 孙进程逐个弹出独立黑框）；仅非 Windows 启用 POSIX 进程组隔离。
-  const child = spawn(file, args, {
+  const mergedEnv = opts.env ? { ...process.env, ...opts.env } : undefined;
+  const resolved = resolveExecutable(file, args, mergedEnv ?? process.env);
+  const child = spawn(resolved.file, resolved.args, {
     cwd: opts.cwd,
     detached: process.platform !== "win32",
     windowsHide: true,
-    ...(opts.env ? { env: { ...process.env, ...opts.env } } : {}),
+    ...(mergedEnv ? { env: mergedEnv } : {}),
   });
   // A child that dies before reading its stdin turns end() into EPIPE, and an
   // unlistened 'error' on the pipe takes the whole bridge down with it.
@@ -245,12 +252,11 @@ const spawnDetached: SpawnAgy = (file, args, opts) => {
       // cancel the only escalation capable of stopping those descendants.
       if (child.pid !== undefined) {
         if (process.platform === "win32") {
-          execFile(
-            "taskkill",
-            ["/PID", String(child.pid), "/T", "/F"],
-            { windowsHide: true },
-            () => {},
-          );
+          spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+            windowsHide: true,
+            stdio: "ignore",
+            timeout: 3000,
+          });
         } else {
           try {
             process.kill(-child.pid, "SIGKILL");

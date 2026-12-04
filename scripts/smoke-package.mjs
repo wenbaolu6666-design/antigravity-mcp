@@ -20,14 +20,31 @@ const root = path.dirname(fileURLToPath(new URL("../package.json", import.meta.u
 const pkg = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
 const temp = mkdtempSync(path.join(tmpdir(), "agy-package-smoke-"));
 let client;
-const run = (command, args, cwd) =>
-  execFileSync(command, args, {
+const binPath = (projectDir, name) =>
+  path.join(
+    projectDir,
+    "node_modules",
+    ".bin",
+    process.platform === "win32" ? `${name}.cmd` : name,
+  );
+const run = (command, args, cwd) => {
+  const actualCmd =
+    process.platform === "win32" && (command === "npm" || /\.(?:cmd|bat)$/i.test(command))
+      ? process.env.ComSpec || "cmd.exe"
+      : command;
+  const actualArgs =
+    actualCmd !== command
+      ? ["/d", "/s", "/c", command === "npm" ? "npm.cmd" : command, ...args]
+      : args;
+  return execFileSync(actualCmd, actualArgs, {
     cwd,
     encoding: "utf8",
     timeout: 120_000,
     env: { ...process.env, HUSKY: "0", NODE_ENV: "production" },
     stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
   });
+};
 
 try {
   // Verify npm ci --omit=dev itself, including the prepare lifecycle that used
@@ -92,10 +109,7 @@ try {
   const installed = path.join(project, "node_modules", ...pkg.name.split("/"));
   const primaryBin = pkg.name.split("/").at(-1);
   for (const bin of Object.keys(pkg.bin)) {
-    assert(
-      existsSync(path.join(project, "node_modules", ".bin", bin)),
-      `missing executable: ${bin}`,
-    );
+    assert(existsSync(binPath(project, bin)), `missing executable: ${bin}`);
   }
   const requireInstalled = createRequire(path.join(installed, "package.json"));
   const { Client } = await import(
@@ -126,7 +140,8 @@ try {
   client = new Client({ name: "package-smoke", version: "1.0.0" });
   await client.connect(
     new StdioClientTransport({
-      command: path.join(project, "node_modules", ".bin", primaryBin),
+      command: process.execPath,
+      args: [path.join(installed, pkg.bin[primaryBin])],
       env,
       stderr: "pipe",
     }),
@@ -155,7 +170,8 @@ try {
   client = new Client({ name: "legacy-executable-smoke", version: "1.0.0" });
   await client.connect(
     new StdioClientTransport({
-      command: path.join(project, "node_modules", ".bin", "claude-agy-mcp"),
+      command: process.execPath,
+      args: [path.join(installed, pkg.bin["claude-agy-mcp"])],
       env,
       stderr: "pipe",
     }),
@@ -163,21 +179,13 @@ try {
   assert.equal(client.getServerVersion()?.name, primaryBin);
   assert.equal(client.getServerVersion()?.version, pkg.version);
   const skillsDir = path.join(temp, "installed-skills");
-  run(
-    path.join(project, "node_modules", ".bin", "antigravity-mcp-install-skills"),
-    ["--dir", skillsDir],
-    project,
-  );
+  run(binPath(project, "antigravity-mcp-install-skills"), ["--dir", skillsDir], project);
   assert(existsSync(path.join(skillsDir, "antigravity-mcp", "SKILL.md")));
   assert(existsSync(path.join(skillsDir, "antigravity-mcp", "scripts", "relay.mjs")));
   assert(existsSync(path.join(skillsDir, "antigravity-mcp-routing", "SKILL.md")));
   for (const previous of ["agy-delegate", "agy-delegation"])
     assert.equal(existsSync(path.join(skillsDir, previous)), false);
-  const legacyHelp = run(
-    path.join(project, "node_modules", ".bin", "claude-agy-mcp-install-skills"),
-    ["--help"],
-    project,
-  );
+  const legacyHelp = run(binPath(project, "claude-agy-mcp-install-skills"), ["--help"], project);
   assert(legacyHelp.includes("antigravity-mcp-install-skills"));
   console.log(
     `Package smoke passed: ${pkg.name}@${pkg.version}, Node ${process.versions.node}, production install, stdio, follow-up, bundled skills`,

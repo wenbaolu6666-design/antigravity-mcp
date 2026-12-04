@@ -16,9 +16,9 @@ function scratch(): { dir: string; cleanup: () => void } {
 
 describe("cacheDir", () => {
   it("honours XDG_CACHE_HOME, falling back to ~/.cache", () => {
-    expect(cacheDir({ XDG_CACHE_HOME: "/x" })).toBe("/x/antigravity-mcp");
-    expect(cacheDir({})).toMatch(/\.cache\/antigravity-mcp$/);
-    expect(legacyCacheDir({ XDG_CACHE_HOME: "/x" })).toBe("/x/claude-agy-mcp");
+    expect(cacheDir({ XDG_CACHE_HOME: "/x" })).toBe(path.join("/x", "antigravity-mcp"));
+    expect(cacheDir({})).toMatch(/\.cache[\\/]antigravity-mcp$/);
+    expect(legacyCacheDir({ XDG_CACHE_HOME: "/x" })).toBe(path.join("/x", "claude-agy-mcp"));
   });
 });
 

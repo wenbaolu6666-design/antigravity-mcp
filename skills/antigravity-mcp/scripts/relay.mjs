@@ -98,7 +98,7 @@ import { join, resolve, basename, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { constants, tmpdir } from "node:os";
 import { StringDecoder } from "node:string_decoder";
-import { EFFORTS, selectModel } from "./model-selection.mjs";
+import { EFFORTS, resolveAgyCommand, selectModel } from "./model-selection.mjs";
 import { workspaceRoots, workspaceSnapshot, touchedFilesByRoot } from "./workspace.mjs";
 
 const DEFAULT_PRINT_TIMEOUT = "30m";
@@ -325,13 +325,13 @@ function readBrief(opts) {
 function killChild(child, signal = "SIGTERM") {
   if (!child || !child.pid) return;
   if (process.platform === "win32") {
-    if (signal !== "SIGTERM") return;
     try {
       execFileSync("taskkill", ["/pid", String(child.pid), "/t", "/f"], {
-        stdio: ["ignore", "ignore", "inherit"],
+        stdio: ["ignore", "ignore", "ignore"],
+        windowsHide: true,
       });
     } catch {
-      // The process tree already exited.
+      // 进程树已退出
     }
     return;
   }
@@ -348,10 +348,13 @@ function killChild(child, signal = "SIGTERM") {
 
 function agyVersion(timeoutMs) {
   try {
-    const out = execFileSync("agy", ["changelog"], {
+    const resolved = resolveAgyCommand(["changelog"]);
+    const out = execFileSync(resolved.file, resolved.args, {
       encoding: "utf8",
       timeout: Math.min(timeoutMs, VERSION_PROBE_TIMEOUT_MS),
       killSignal: "SIGKILL",
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
     }).trim();
     const firstLine = out.split("\n").find(Boolean) || "";
     const match = firstLine.match(/^([^:\s]+):/);
@@ -609,11 +612,14 @@ function dispatchToAgy(opts, brief, run, writeResult, watchdogMs) {
       ? workspaceSnapshot(opts.roots, relayArtifacts)
       : { digest: null, roots: opts.roots, reason: "read-only snapshot not requested" };
   const before = snapshot();
-  const child = spawn("agy", buildArgv(opts, brief, run), {
+  const childEnv = { ...process.env, PWD: opts.cd };
+  const resolved = resolveAgyCommand(buildArgv(opts, brief, run), childEnv);
+  const child = spawn(resolved.file, resolved.args, {
     cwd: opts.cd,
-    env: { ...process.env, PWD: opts.cd },
+    env: childEnv,
     stdio: ["ignore", "pipe", "pipe"],
     detached: process.platform !== "win32",
+    windowsHide: true,
   });
   let stdout = "";
   let settled = false;

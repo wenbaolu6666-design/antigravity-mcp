@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
-import { mkdtempSync, mkdirSync, existsSync, realpathSync, symlinkSync } from "node:fs";
+import { mkdtempSync, mkdirSync, existsSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { describe, it, expect } from "vitest";
 import {
   carveOuts,
@@ -67,7 +67,7 @@ describe("sandboxProfile", () => {
     expect(file).toBe(SANDBOX_EXEC);
     const profile = args[args.indexOf("-p") + 1]!;
     expect(profile).not.toContain(evil);
-    expect(args).toContain(`ROOT_0=${evil}`);
+    expect(args).toContain(`ROOT_0=${resolve(evil)}`);
     expect(args.slice(-3)).toEqual(["agy", "-p", "hi"]);
   });
 });
@@ -75,33 +75,42 @@ describe("sandboxProfile", () => {
 describe("confinedRoots", () => {
   it("keeps both the given and the resolved spelling of a symlinked root", () => {
     const base = mkdtempSync(join(tmpdir(), "confine-"));
-    const real = join(base, "real");
-    mkdirSync(real);
-    const link = join(base, "link");
-    symlinkSync(real, link);
-    const roots = confinedRoots([link]);
-    expect(roots).toContain(link);
-    expect(roots.some((r) => r.endsWith("/real"))).toBe(true);
+    try {
+      const real = join(base, "real");
+      mkdirSync(real);
+      const link = join(base, "link");
+      symlinkSync(real, link);
+      const roots = confinedRoots([link]);
+      expect(roots).toContain(link);
+      expect(roots.some((r) => r.endsWith(join("real")))).toBe(true);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 
   it("keeps a root that does not exist", () => {
-    expect(confinedRoots(["/no/such/root"])).toEqual(["/no/such/root"]);
+    expect(confinedRoots(["/no/such/root"])).toEqual([resolve("/no/such/root")]);
   });
 
   it("resolves a root that does not exist yet through its nearest existing ancestor", () => {
     const base = mkdtempSync(join(tmpdir(), "confine-"));
-    const real = join(base, "real");
-    mkdirSync(real);
-    const link = join(base, "link");
-    symlinkSync(real, link);
-    const roots = confinedRoots([join(link, "not", "yet")]);
-    expect(roots.some((r) => r.endsWith("/real/not/yet"))).toBe(true);
+    try {
+      const real = join(base, "real");
+      mkdirSync(real);
+      const link = join(base, "link");
+      symlinkSync(real, link);
+      const roots = confinedRoots([join(link, "not", "yet")]);
+      expect(roots.some((r) => r.endsWith(join("real", "not", "yet")))).toBe(true);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 });
 
 describe("rootAncestors and carveOuts", () => {
   it("lists every directory above a root except the filesystem root", () => {
-    expect(rootAncestors(["/a/b/c"]).sort()).toEqual(["/a", "/a/b"]);
+    const root = resolve("/a/b/c");
+    expect(rootAncestors([root]).sort()).toEqual([resolve("/a"), resolve("/a/b")].sort());
   });
 
   it("knows a root at or inside the state directory cannot be confined", () => {
@@ -111,9 +120,11 @@ describe("rootAncestors and carveOuts", () => {
   });
 
   it("carves out a state directory only when a root strictly contains it", () => {
-    expect(carveOuts(["/home/u"], ["/home/u/.gemini"])).toEqual(["/home/u/.gemini"]);
-    expect(carveOuts(["/home/u/.gemini"], ["/home/u/.gemini"])).toEqual([]);
-    expect(carveOuts(["/repo"], ["/home/u/.gemini"])).toEqual([]);
+    expect(carveOuts([resolve("/home/u")], ["/home/u/.gemini"])).toEqual([
+      resolve("/home/u/.gemini"),
+    ]);
+    expect(carveOuts([resolve("/home/u/.gemini")], ["/home/u/.gemini"])).toEqual([]);
+    expect(carveOuts([resolve("/repo")], ["/home/u/.gemini"])).toEqual([]);
   });
 });
 

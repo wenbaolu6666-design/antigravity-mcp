@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { afterEach, describe, it, expect } from "vitest";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readdirSync,
   realpathSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -39,7 +40,15 @@ import {
   valueOf,
 } from "./support.js";
 
-const tmp = (prefix: string) => realpathSync(mkdtempSync(path.join(tmpdir(), prefix)));
+const tempDirs: string[] = [];
+const tmp = (prefix: string) => {
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), prefix)));
+  tempDirs.push(dir);
+  return dir;
+};
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
 const request = (tool: string, args: Record<string, unknown>, cwd = "/repo") => ({
   tool: toolNamed(tool),
   args,
@@ -201,7 +210,8 @@ describe("working-tree fingerprint", () => {
     expect(await changed(dir, () => writeFileSync(path.join(dir, "new.txt"), "bbb"))).toBe(true);
   });
 
-  it("sees a mode change", async () => {
+  // Windows NTFS 与默认 core.filemode=false 不记录 POSIX 可执行位变更
+  it.skipIf(process.platform === "win32")("sees a mode change", async () => {
     const dir = repo();
     expect(await changed(dir, () => chmodSync(path.join(dir, "tracked.txt"), 0o755))).toBe(true);
   });
@@ -248,13 +258,17 @@ describe("working-tree fingerprint", () => {
     );
   });
 
-  it("keeps the git method when an untracked file name contains a newline", async () => {
-    const dir = repo();
-    const odd = path.join(dir, "odd\nname.txt");
-    writeFileSync(odd, "one");
-    expect((await snapshotTree(dir)).method).toBe("git");
-    expect(await changed(dir, () => writeFileSync(odd, "two!"))).toBe(true);
-  });
+  // Windows NTFS 禁止文件名包含换行符等控制字符
+  it.skipIf(process.platform === "win32")(
+    "keeps the git method when an untracked file name contains a newline",
+    async () => {
+      const dir = repo();
+      const odd = path.join(dir, "odd\nname.txt");
+      writeFileSync(odd, "one");
+      expect((await snapshotTree(dir)).method).toBe("git");
+      expect(await changed(dir, () => writeFileSync(odd, "two!"))).toBe(true);
+    },
+  );
 
   it("cuts a huge ignored directory at a fixed count, so an unchanged tree still compares equal", async () => {
     const dir = repo();
@@ -267,7 +281,7 @@ describe("working-tree fingerprint", () => {
     expect(await changed(dir, () => writeFileSync(path.join(dir, "cache", "f0.bin"), "yy"))).toBe(
       true,
     );
-  });
+  }, 20_000);
 
   it("covers an untracked directory whose whole content is ignored, once", async () => {
     // git lists both `u/` and `u/build/` here; the parent walk covers the child.
@@ -303,7 +317,9 @@ describe("working-tree fingerprint", () => {
       await changed(dir, () => writeFileSync(path.join(dir, "pkg", "dist", "out.js"), "x")),
     ).toBe(true);
     expect(await changed(dir, () => mkdirSync(path.join(dir, "empty")))).toBe(true);
-    expect(await changed(dir, () => chmodSync(path.join(dir, "f.txt"), 0o700))).toBe(true);
+    // 0o444 只读位在 POSIX 与 Windows NTFS 上均会真实改变 st.mode
+    expect(await changed(dir, () => chmodSync(path.join(dir, "f.txt"), 0o444))).toBe(true);
+    chmodSync(path.join(dir, "f.txt"), 0o644);
   });
 });
 

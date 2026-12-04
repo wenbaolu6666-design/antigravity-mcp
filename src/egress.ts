@@ -46,8 +46,8 @@ function within(candidate: string, root: string): boolean {
  * no link can be — is joined on lexically.
  */
 export function canonical(p: string): string {
-  // 统一分隔符但不提前词法折叠 `..`，保留 `link/..` 交由 OS realpath 真实解析；
-  // Windows 下修正盘符根（如 `D:\` 而非相对当前目录的 `D:`）与无盘符根路径（如 `/repo`）。
+  // 逐段按物理路径解析：Windows Win32 API 会在打开句柄前把整串 `link\..` 词法预折叠，
+  // 因此必须先逐段执行 realpathSync.native 展开软链接，遇到 `..` 时对已展开的物理目录回退上一级。
   const sepNorm = process.platform === "win32" ? p.replaceAll("/", path.sep) : p;
   let absolute: string;
   if (path.isAbsolute(sepNorm)) {
@@ -63,15 +63,33 @@ export function canonical(p: string): string {
     .slice(root.length)
     .split(path.sep)
     .filter((s) => s.length > 0);
-  for (let cut = segs.length; cut >= 0; cut--) {
-    const head = cut === 0 ? root : `${root}${segs.slice(0, cut).join(path.sep)}`;
+
+  let cur = root;
+  try {
+    cur = realpathSync.native(root);
+  } catch {
+    // 保留原始根前缀
+  }
+  let missing = false;
+  for (const seg of segs) {
+    if (seg === ".") continue;
+    if (seg === "..") {
+      cur = path.dirname(cur);
+      continue;
+    }
+    const next = path.join(cur, seg);
+    if (missing) {
+      cur = next;
+      continue;
+    }
     try {
-      return path.resolve(realpathSync.native(head), ...segs.slice(cut));
+      cur = realpathSync.native(next);
     } catch {
-      // does not exist yet; try its parent
+      missing = true;
+      cur = next;
     }
   }
-  return path.resolve(absolute);
+  return cur;
 }
 
 /**

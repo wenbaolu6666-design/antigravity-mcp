@@ -1,3 +1,4 @@
+import path from "node:path";
 import { describe, it, expect } from "vitest";
 import { TOOLS, modeFor, resolveFiles } from "../src/tools.js";
 
@@ -44,7 +45,10 @@ describe("TOOLS", () => {
 
 describe("resolveFiles", () => {
   it("resolves relative paths against cwd, keeps absolute", () => {
-    expect(resolveFiles(["a.ts", "/abs/b.ts"], "/repo")).toEqual(["/repo/a.ts", "/abs/b.ts"]);
+    expect(resolveFiles(["a.ts", "/abs/b.ts"], "/repo")).toEqual([
+      path.resolve("/repo", "a.ts"),
+      "/abs/b.ts",
+    ]);
   });
 });
 
@@ -56,7 +60,7 @@ describe("prompt templates", () => {
       { files: ["x.log"], question: "find errors" },
       "/repo",
     );
-    expect(p).toContain("/repo/x.log");
+    expect(p).toContain(path.resolve("/repo", "x.log"));
     expect(p).toContain("find errors");
     expect(p).toMatch(/file:line/);
   });

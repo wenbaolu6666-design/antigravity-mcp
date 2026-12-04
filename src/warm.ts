@@ -1,8 +1,9 @@
-import { execFile, spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { resolve as resolvePath } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { Capabilities } from "./capabilities.js";
 import type { Confinement } from "./confine.js";
+import { resolveExecutable } from "./exec-resolve.js";
 import type { Config } from "./config.js";
 import { clipPartialOutput, commandFor, permissionArgs, type RunMode } from "./runner.js";
 import {
@@ -55,11 +56,13 @@ export type SpawnSession = (
 const spawnSessionProcess: SpawnSession = (file, args, opts) => {
   // Windows 下禁用 detached: true，使 agy 附着于 CREATE_NO_WINDOW 创建的 headless conhost，
   // 从而让 agy 自身派生的 MCP 与 git 孙进程静默继承隐藏控制台、不再闪烁弹窗。
-  const child = spawn(file, args, {
+  const mergedEnv = opts.env ? { ...process.env, ...opts.env } : undefined;
+  const resolved = resolveExecutable(file, args, mergedEnv ?? process.env);
+  const child = spawn(resolved.file, resolved.args, {
     cwd: opts.cwd,
     detached: process.platform !== "win32",
     windowsHide: true,
-    ...(opts.env ? { env: { ...process.env, ...opts.env } } : {}),
+    ...(mergedEnv ? { env: mergedEnv } : {}),
   });
   const decoder = new StringDecoder("utf8");
   const done = new Promise<void>((resolve) => {
@@ -69,12 +72,11 @@ const spawnSessionProcess: SpawnSession = (file, args, opts) => {
       // teardown separate from merely noticing the leader's exit.
       if (child.pid !== undefined) {
         if (process.platform === "win32") {
-          execFile(
-            "taskkill",
-            ["/PID", String(child.pid), "/T", "/F"],
-            { windowsHide: true },
-            () => {},
-          );
+          spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+            windowsHide: true,
+            stdio: "ignore",
+            timeout: 3000,
+          });
         } else {
           try {
             process.kill(-child.pid, "SIGKILL");
@@ -129,16 +131,15 @@ const spawnSessionProcess: SpawnSession = (file, args, opts) => {
     kill: (signal) => {
       if (child.pid === undefined) return;
       if (process.platform === "win32") {
-        execFile(
-          "taskkill",
-          ["/PID", String(child.pid), "/T", "/F"],
-          { windowsHide: true },
-          () => {},
-        );
+        spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+          windowsHide: true,
+          stdio: "ignore",
+          timeout: 3000,
+        });
         try {
           child.kill(signal);
         } catch {
-          // already gone
+          // 进程已退出
         }
         return;
       }

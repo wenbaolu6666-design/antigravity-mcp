@@ -26,6 +26,7 @@ function git(cwd, args, timeout = 2000) {
     killSignal: "SIGKILL",
     stdio: ["ignore", "pipe", "ignore"],
     maxBuffer: 16 * 1024 * 1024,
+    windowsHide: true,
   });
 }
 

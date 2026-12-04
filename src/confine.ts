@@ -28,7 +28,8 @@ export interface Confinement {
 export const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
 
 /** Where agy keeps its own state. A root that contains it must not break agy. */
-export const AGY_STATE_DIR = join(homedir(), ".gemini");
+// 显式设置 HOME 时优先遵循（兼容跨平台环境与测试隔离），否则回退系统主目录
+export const AGY_STATE_DIR = join(process.env.HOME || homedir(), ".gemini");
 
 export interface ProfileShape {
   roots: number;

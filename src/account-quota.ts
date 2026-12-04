@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { resolveExecutable } from "./exec-resolve.js";
 /**
  * The account-wide quota `agy usage` reports (agy >= 1.5.22): the same check as
  * `agy -p "/usage"`, answered without starting a conversation or spending quota.
@@ -109,9 +110,10 @@ const realExec =
   (agyPath: string): UsageExec =>
   (args) =>
     new Promise((resolve) => {
+      const resolved = resolveExecutable(agyPath, args);
       const child = execFile(
-        agyPath,
-        args,
+        resolved.file,
+        resolved.args,
         { timeout: 15_000, maxBuffer: 1024 * 1024, windowsHide: true },
         (err, stdout, stderr) => {
           const code = err ? (typeof err.code === "number" ? err.code : null) : 0;

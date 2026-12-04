@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 const SKILLS = path.join(import.meta.dirname, "..", "skills");
@@ -267,7 +268,13 @@ describe("install-skills", () => {
       ].join("\n"),
     );
     await expect(
-      run(process.execPath, ["--import", loader, f.installer, "--dir", f.target]),
+      run(process.execPath, [
+        "--import",
+        pathToFileURL(loader).href,
+        f.installer,
+        "--dir",
+        f.target,
+      ]),
     ).rejects.toMatchObject({ code: 1 });
     expect(readFileSync(path.join(f.old, "SKILL.md"), "utf8")).toBe("previous skill");
     expect(existsSync(path.join(f.old, "old-only.txt"))).toBe(true);
@@ -292,7 +299,13 @@ describe("install-skills", () => {
       ].join("\n"),
     );
     await expect(
-      run(process.execPath, ["--import", loader, f.installer, "--dir", f.target]),
+      run(process.execPath, [
+        "--import",
+        pathToFileURL(loader).href,
+        f.installer,
+        "--dir",
+        f.target,
+      ]),
     ).rejects.toMatchObject({
       code: 1,
       stderr: expect.stringContaining("the previous skill is preserved at"),

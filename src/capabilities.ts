@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { resolveExecutable } from "./exec-resolve.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -53,7 +54,8 @@ export type ProbeExec = (args: string[]) => Promise<string>;
 const realExec =
   (agyPath: string): ProbeExec =>
   async (args) => {
-    const promise = execFileAsync(agyPath, args, {
+    const resolved = resolveExecutable(agyPath, args);
+    const promise = execFileAsync(resolved.file, resolved.args, {
       timeout: 15_000,
       maxBuffer: 1024 * 1024,
       windowsHide: true,

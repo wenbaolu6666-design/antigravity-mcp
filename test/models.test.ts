@@ -178,11 +178,15 @@ describe("ModelRegistry.resolveChain", () => {
 
 describe("listModels", () => {
   it("closes stdin so agy exits instead of waiting on EOF", async () => {
-    // A stub that reads stdin to EOF first: it only prints if stdin was closed.
-    const stub = path.join(tmpdir(), `agy-stub-${process.pid}.sh`);
+    // 使用跨平台 Node 脚本替代 /bin/sh：仅当 stdin 被关闭（触发 end）后才输出模型列表
+    const stub = path.join(tmpdir(), `agy-stub-${process.pid}.mjs`);
     writeFileSync(
       stub,
-      '#!/bin/sh\ncat >/dev/null\nprintf "gemini-3.7-flash-high\\tGemini 3.7 Flash (High)\\n"\n',
+      [
+        "#!/usr/bin/env node",
+        "process.stdin.resume();",
+        'process.stdin.on("end", () => process.stdout.write("gemini-3.7-flash-high\\tGemini 3.7 Flash (High)\\n"));',
+      ].join("\n"),
     );
     chmodSync(stub, 0o755);
     try {

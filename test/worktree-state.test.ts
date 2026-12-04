@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
-import { describe, it, expect, vi } from "vitest";
+import { afterAll, describe, it, expect, vi } from "vitest";
 
 // agy's state directory is resolved from HOME when the module loads.
 const home = vi.hoisted(() => {
@@ -13,6 +13,10 @@ const home = vi.hoisted(() => {
 });
 
 const { snapshotTree, treeChanged } = await import("../src/worktree.js");
+
+afterAll(() => {
+  rmSync(home, { recursive: true, force: true });
+});
 
 describe("snapshotTree and agy's state directory", () => {
   it("ignores agy writing its own state under a root, and still sees other writes", async () => {

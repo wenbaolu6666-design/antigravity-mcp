@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { resolveExecutable } from "./exec-resolve.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -15,7 +16,8 @@ export function isEffort(value: unknown): value is Effort {
  * so an open stdin pipe hangs it forever.
  */
 export function listModels(agyPath: string): Promise<string> {
-  const promise = execFileAsync(agyPath, ["models"], {
+  const resolved = resolveExecutable(agyPath, ["models"]);
+  const promise = execFileAsync(resolved.file, resolved.args, {
     cwd: process.cwd(),
     timeout: 30_000,
     maxBuffer: 1024 * 1024,

@@ -105,6 +105,8 @@ function fixture() {
       {
         env: {
           ...process.env,
+          // 显式清空宿主可能注入的 AGY_PATH，确保测试始终走前置测试桩而非系统真实 agy.exe
+          AGY_PATH: "",
           PATH: bin + path.delimiter + process.env.PATH,
           RELAY_FIXTURE_MODELS: LISTING,
           RELAY_FIXTURE_ARGS: argsPath,

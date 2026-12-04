@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterEach } from "vitest";
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -36,11 +36,15 @@ async function until(cond: () => boolean, ms: number): Promise<boolean> {
   return cond();
 }
 
+const tempDirs: string[] = [];
+
 function sandbox() {
   const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "agy-e2e-")));
+  tempDirs.push(dir);
   const pids = path.join(dir, "pids");
   const work = path.join(dir, "work");
-  execFileSync("mkdir", ["-p", pids, work]);
+  mkdirSync(pids, { recursive: true });
+  mkdirSync(work, { recursive: true });
   const env: Record<string, string> = {
     ...(process.env as Record<string, string>),
     // Inherited from an agent host, this depth would make the server refuse to
@@ -63,12 +67,25 @@ const textOf = (res: unknown): string =>
 describe("the built server over stdio", () => {
   beforeAll(() => {
     // Always rebuild: a stale bundle would let this suite pass against old code.
-    execFileSync("npm", ["run", "build"], { cwd: ROOT, stdio: "ignore" });
+    if (process.platform === "win32") {
+      execFileSync(
+        process.env.ComSpec || "cmd.exe",
+        ["/d", "/s", "/c", "npm.cmd", "run", "build"],
+        {
+          cwd: ROOT,
+          stdio: "ignore",
+          windowsHide: true,
+        },
+      );
+    } else {
+      execFileSync("npm", ["run", "build"], { cwd: ROOT, stdio: "ignore" });
+    }
   }, 60_000);
 
   const clients: Client[] = [];
   afterEach(async () => {
     await Promise.all(clients.splice(0).map((c) => c.close().catch(() => {})));
+    for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
   async function connect(env: Record<string, string>): Promise<Client> {
@@ -232,16 +249,21 @@ describe("the built server over stdio", () => {
       expect(await until(() => !alive(pid!), 5_000)).toBe(true);
     }, 40_000);
 
-    it("reaps agy when the server is sent SIGTERM", async () => {
-      const s = sandbox();
-      const child = await startRaw(s.env, s.work);
-      expect(await until(() => s.agyPids().length === 1, 10_000)).toBe(true);
-      child.kill("SIGTERM");
-      expect(await until(() => child.exitCode !== null || child.signalCode !== null, 10_000)).toBe(
-        true,
-      );
-      const [pid] = s.agyPids();
-      expect(await until(() => !alive(pid!), 5_000)).toBe(true);
-    }, 30_000);
+    // Windows 下 child.kill("SIGTERM") 等同于不可捕获的 TerminateProcess，无法触发用户态信号清理钩子
+    it.skipIf(process.platform === "win32")(
+      "reaps agy when the server is sent SIGTERM",
+      async () => {
+        const s = sandbox();
+        const child = await startRaw(s.env, s.work);
+        expect(await until(() => s.agyPids().length === 1, 10_000)).toBe(true);
+        child.kill("SIGTERM");
+        expect(
+          await until(() => child.exitCode !== null || child.signalCode !== null, 10_000),
+        ).toBe(true);
+        const [pid] = s.agyPids();
+        expect(await until(() => !alive(pid!), 5_000)).toBe(true);
+      },
+      30_000,
+    );
   });
 });
