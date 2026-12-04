@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 /**
  * Blocks agy, and every process it starts, from writing inside given roots.
@@ -104,9 +104,11 @@ export function rootAncestors(roots: string[]): string[] {
   return [...out];
 }
 
+const norm = (p: string) => (process.platform === "win32" ? p.toLowerCase() : p);
+
 const strictlyInside = (child: string, parent: string) => {
-  const rel = relative(parent, child);
-  return rel !== "" && !rel.startsWith("..") && !rel.startsWith("/");
+  const rel = relative(norm(parent), norm(child));
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 };
 
 /**
@@ -116,7 +118,7 @@ const strictlyInside = (child: string, parent: string) => {
 export function rootInsideState(roots: string[], stateDirs: string[] = [AGY_STATE_DIR]): boolean {
   const state = confinedRoots(stateDirs);
   return confinedRoots(roots).some((root) =>
-    state.some((dir) => root === dir || strictlyInside(root, dir)),
+    state.some((dir) => norm(root) === norm(dir) || strictlyInside(root, dir)),
   );
 }
 
@@ -166,7 +168,7 @@ export type ProbeRun = (file: string, args: string[]) => Promise<void>;
 
 const realRun: ProbeRun = (file, args) =>
   new Promise((ok, fail) => {
-    execFile(file, args, { timeout: 10_000 }, (err) => (err ? fail(err) : ok()));
+    execFile(file, args, { timeout: 10_000, windowsHide: true }, (err) => (err ? fail(err) : ok()));
   });
 
 /**

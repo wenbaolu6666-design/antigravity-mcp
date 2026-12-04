@@ -46,9 +46,17 @@ export interface TreeSnapshot {
   reason?: string;
 }
 
+const normPath = (p: string) =>
+  (process.platform === "win32" ? p.toLowerCase() : p).replace(/[\\/]+$/, "");
+
 /** agy's state, or anything beneath it: agy writes there on every run. */
-const insideState = (full: string) =>
-  confinedRoots([AGY_STATE_DIR]).some((dir) => full === dir || full.startsWith(dir + path.sep));
+const insideState = (full: string) => {
+  const target = normPath(full);
+  return confinedRoots([AGY_STATE_DIR]).some((dir) => {
+    const d = normPath(dir);
+    return target === d || target.startsWith(d + path.sep);
+  });
+};
 
 /** Never descended into anywhere: git's own store changes on every read. */
 const ALWAYS_SKIP = new Set([".git"]);
@@ -78,6 +86,7 @@ function hashGit(cwd: string, args: string[], hash: Hash): Promise<boolean> {
     const child = spawn("git", ["--no-optional-locks", ...args], {
       cwd,
       stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
     });
     const timer = setTimeout(() => child.kill("SIGKILL"), GIT_TIMEOUT_MS);
     child.stdout.on("data", (d: Buffer) => hash.update(d));
@@ -184,7 +193,7 @@ async function hashListed(
     const over = overBudget(budget);
     if (over) return over;
     const full = path.join(root, rel);
-    if (insideState(full.replace(/\/$/, ""))) continue;
+    if (insideState(full)) continue;
     if (!(await hashMeta(hash, full))) return "unreadable";
     if (!rel.endsWith("/")) continue;
     if (TOP_SKIP.has(path.basename(full)) && path.dirname(full) === root) continue;
@@ -199,9 +208,17 @@ async function hashListed(
 
 /** Pathspecs leaving agy's state out of every git listing, when the repository holds it. */
 function stateExclusion(root: string): string[] {
+  const normRoot = process.platform === "win32" ? root.toLowerCase() : root;
   for (const dir of confinedRoots([AGY_STATE_DIR])) {
-    const rel = path.relative(root, dir);
-    if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) {
+    const normDir = process.platform === "win32" ? dir.toLowerCase() : dir;
+    const relNorm = path.relative(normRoot, normDir);
+    if (
+      relNorm &&
+      relNorm !== ".." &&
+      !relNorm.startsWith(`..${path.sep}`) &&
+      !path.isAbsolute(relNorm)
+    ) {
+      const rel = path.relative(root, dir).replaceAll("\\", "/");
       return ["--", ".", `:(exclude,top,literal)${rel}`];
     }
   }
@@ -213,7 +230,7 @@ async function listOthers(root: string, selectors: string[]): Promise<string[]> 
   const { stdout } = await exec(
     "git",
     ["--no-optional-locks", "ls-files", "--others", "--exclude-standard", "-z", ...selectors],
-    { cwd: root, timeout: GIT_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 },
+    { cwd: root, timeout: GIT_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024, windowsHide: true },
   );
   return stdout.split("\0").filter(Boolean);
 }
@@ -224,6 +241,7 @@ function hashContents(root: string, files: string[], hash: Hash): Promise<boolea
     const child = spawn("git", ["--no-optional-locks", "hash-object", "--stdin-paths"], {
       cwd: root,
       stdio: ["pipe", "pipe", "ignore"],
+      windowsHide: true,
     });
     const timer = setTimeout(() => child.kill("SIGKILL"), GIT_TIMEOUT_MS);
     child.stdin.on("error", () => {});
@@ -248,11 +266,17 @@ async function gitSnapshot(cwd: string): Promise<TreeSnapshot | undefined> {
     const { stdout: top } = await exec("git", ["rev-parse", "--show-toplevel"], {
       cwd,
       timeout: GIT_TIMEOUT_MS,
+      windowsHide: true,
     });
-    const root = top.trim();
+    // Windows Git 的 rev-parse --show-toplevel 返回正斜杠路径，需统一 resolve 为系统分隔符
+    const root = path.resolve(top.trim());
     const hash = createHash("sha256");
     // No commits yet is a valid repository; it simply has no HEAD to hash.
-    const head = await exec("git", ["rev-parse", "HEAD"], { cwd: root, timeout: GIT_TIMEOUT_MS })
+    const head = await exec("git", ["rev-parse", "HEAD"], {
+      cwd: root,
+      timeout: GIT_TIMEOUT_MS,
+      windowsHide: true,
+    })
       .then((r) => r.stdout)
       .catch(() => "");
     hash.update(head).update("\0");

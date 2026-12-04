@@ -24,8 +24,14 @@ export class PathNotAllowedError extends InvalidRequestError {
   }
 }
 
+const CASE_INSENSITIVE_FS = process.platform === "win32";
+
+function normCase(p: string): string {
+  return CASE_INSENSITIVE_FS ? p.toLowerCase() : p;
+}
+
 function within(candidate: string, root: string): boolean {
-  const rel = path.relative(root, candidate);
+  const rel = path.relative(normCase(root), normCase(candidate));
   // `..foo` is a child with an odd name; only a `..` segment climbs out.
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 }
@@ -40,12 +46,27 @@ function within(candidate: string, root: string): boolean {
  * no link can be — is joined on lexically.
  */
 export function canonical(p: string): string {
-  const absolute = path.isAbsolute(p) ? p : `${process.cwd()}${path.sep}${p}`;
-  const parts = absolute.split(path.sep);
-  for (let cut = parts.length; cut > 0; cut--) {
-    const head = parts.slice(0, cut).join(path.sep) || path.sep;
+  // 统一分隔符但不提前词法折叠 `..`，保留 `link/..` 交由 OS realpath 真实解析；
+  // Windows 下修正盘符根（如 `D:\` 而非相对当前目录的 `D:`）与无盘符根路径（如 `/repo`）。
+  const sepNorm = process.platform === "win32" ? p.replaceAll("/", path.sep) : p;
+  let absolute: string;
+  if (path.isAbsolute(sepNorm)) {
+    absolute =
+      process.platform === "win32" && sepNorm.startsWith(path.sep) && !sepNorm.startsWith("\\\\")
+        ? `${path.parse(process.cwd()).root}${sepNorm.slice(1)}`
+        : sepNorm;
+  } else {
+    absolute = `${process.cwd()}${path.sep}${sepNorm}`;
+  }
+  const { root } = path.parse(absolute);
+  const segs = absolute
+    .slice(root.length)
+    .split(path.sep)
+    .filter((s) => s.length > 0);
+  for (let cut = segs.length; cut >= 0; cut--) {
+    const head = cut === 0 ? root : `${root}${segs.slice(0, cut).join(path.sep)}`;
     try {
-      return path.resolve(realpathSync.native(head), ...parts.slice(cut));
+      return path.resolve(realpathSync.native(head), ...segs.slice(cut));
     } catch {
       // does not exist yet; try its parent
     }

@@ -12,7 +12,7 @@ compatibility: >-
   `agy` CLI installed and authenticated, and git. Local stdio hosts include Pi >=0.99 with built-in
   MCP, OpenCode, Codex, and Claude Code. Hosts without MCP fall back to the bundled
   `scripts/relay.mjs`, which requires Node.js, git, and a supported authenticated AGY environment.
-  The MCP package supports macOS and Linux; use WSL only where the required Linux CLI is available.
+  The MCP package supports macOS, Linux, and Windows (`win32`).
 metadata:
   version: 0.9.1
 ---

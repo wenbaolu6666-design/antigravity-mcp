@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { resolve as resolvePath } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { Capabilities } from "./capabilities.js";
@@ -53,9 +53,12 @@ export type SpawnSession = (
 ) => SessionProcess;
 
 const spawnSessionProcess: SpawnSession = (file, args, opts) => {
+  // Windows 下禁用 detached: true，使 agy 附着于 CREATE_NO_WINDOW 创建的 headless conhost，
+  // 从而让 agy 自身派生的 MCP 与 git 孙进程静默继承隐藏控制台、不再闪烁弹窗。
   const child = spawn(file, args, {
     cwd: opts.cwd,
-    detached: true,
+    detached: process.platform !== "win32",
+    windowsHide: true,
     ...(opts.env ? { env: { ...process.env, ...opts.env } } : {}),
   });
   const decoder = new StringDecoder("utf8");
@@ -65,10 +68,19 @@ const spawnSessionProcess: SpawnSession = (file, args, opts) => {
       // A helper can outlive the resident and hold its pipes open. Keep group
       // teardown separate from merely noticing the leader's exit.
       if (child.pid !== undefined) {
-        try {
-          process.kill(-child.pid, "SIGKILL");
-        } catch {
-          /* group already gone */
+        if (process.platform === "win32") {
+          execFile(
+            "taskkill",
+            ["/PID", String(child.pid), "/T", "/F"],
+            { windowsHide: true },
+            () => {},
+          );
+        } else {
+          try {
+            process.kill(-child.pid, "SIGKILL");
+          } catch {
+            /* group already gone */
+          }
         }
       }
       fallback = setTimeout(resolve, 2000);
@@ -116,6 +128,20 @@ const spawnSessionProcess: SpawnSession = (file, args, opts) => {
     wait: () => done,
     kill: (signal) => {
       if (child.pid === undefined) return;
+      if (process.platform === "win32") {
+        execFile(
+          "taskkill",
+          ["/PID", String(child.pid), "/T", "/F"],
+          { windowsHide: true },
+          () => {},
+        );
+        try {
+          child.kill(signal);
+        } catch {
+          // already gone
+        }
+        return;
+      }
       try {
         process.kill(-child.pid, signal);
       } catch {
@@ -132,7 +158,9 @@ const spawnSessionProcess: SpawnSession = (file, args, opts) => {
 /** The driver could not answer this turn; the caller should run cold instead. */
 /** Order and spelling of the roots do not change what a sandbox confines. */
 function confinementKey(roots: string[] | undefined): string {
-  return JSON.stringify([...new Set((roots ?? []).map((r) => resolvePath(r)))].sort());
+  const norm = (r: string) =>
+    process.platform === "win32" ? resolvePath(r).toLowerCase() : resolvePath(r);
+  return JSON.stringify([...new Set((roots ?? []).map(norm))].sort());
 }
 
 export class WarmUnavailable extends Error {

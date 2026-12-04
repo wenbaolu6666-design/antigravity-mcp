@@ -78,7 +78,10 @@ async function bundledSkills() {
     .map((e) => e.name);
   return Promise.all(
     names.map(async (name) => {
-      const text = await readFile(path.join(SOURCE, name, "SKILL.md"), "utf8");
+      const text = (await readFile(path.join(SOURCE, name, "SKILL.md"), "utf8")).replace(
+        /\r\n/g,
+        "\n",
+      );
       const described = /^description:\s*(?:>-\s*)?([\s\S]*?)(?=\n\w+:|\n---)/m.exec(text);
       const summary = (described?.[1] ?? "").replace(/\s+/g, " ").trim();
       return { name, summary: summary.slice(0, 100) };

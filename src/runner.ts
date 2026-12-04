@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import type { Confinement } from "./confine.js";
 import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { rm, stat } from "node:fs/promises";
@@ -163,10 +163,36 @@ export function appendTail(
  */
 export const MAX_PROMPT_BYTES = 128 * 1024 - 1;
 
+// Windows 下终止整个子进程树需通过无窗口 taskkill /T，并同步调用 fallbackKill 确保 process.exit 阶段也能立即终止主进程；POSIX 下使用负 PID 进程组信号
+function killProcessGroup(pid: number, signal: NodeJS.Signals, fallbackKill: () => void): void {
+  if (process.platform === "win32") {
+    execFile("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, () => {});
+    try {
+      fallbackKill();
+    } catch {
+      // already gone
+    }
+    return;
+  }
+  try {
+    process.kill(-pid, signal);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ESRCH") return;
+    try {
+      fallbackKill();
+    } catch {
+      // already gone
+    }
+  }
+}
+
 const spawnDetached: SpawnAgy = (file, args, opts) => {
+  // Windows 下不可设 detached: true（DETACHED_PROCESS 会抵消 CREATE_NO_WINDOW 的隐藏控制台，
+  // 导致 agy 拉起的全部 MCP/git 孙进程逐个弹出独立黑框）；仅非 Windows 启用 POSIX 进程组隔离。
   const child = spawn(file, args, {
     cwd: opts.cwd,
-    detached: true,
+    detached: process.platform !== "win32",
+    windowsHide: true,
     ...(opts.env ? { env: { ...process.env, ...opts.env } } : {}),
   });
   // A child that dies before reading its stdin turns end() into EPIPE, and an
@@ -182,11 +208,7 @@ const spawnDetached: SpawnAgy = (file, args, opts) => {
   const stopAtLimit = (source: string, limitBytes: number) => {
     outputLimit ??= { source, limitBytes };
     if (child.pid === undefined) return;
-    try {
-      process.kill(-child.pid, "SIGTERM");
-    } catch {
-      child.kill("SIGTERM");
-    }
+    killProcessGroup(child.pid, "SIGTERM", () => child.kill("SIGTERM"));
   };
   // A UTF-8 sequence can straddle two chunks; StringDecoder holds the partial
   // bytes instead of turning them into U+FFFD.
@@ -222,10 +244,19 @@ const spawnDetached: SpawnAgy = (file, args, opts) => {
       // only the leader (or resolving after a pipe-drain timeout) must not
       // cancel the only escalation capable of stopping those descendants.
       if (child.pid !== undefined) {
-        try {
-          process.kill(-child.pid, "SIGKILL");
-        } catch {
-          /* group already gone */
+        if (process.platform === "win32") {
+          execFile(
+            "taskkill",
+            ["/PID", String(child.pid), "/T", "/F"],
+            { windowsHide: true },
+            () => {},
+          );
+        } else {
+          try {
+            process.kill(-child.pid, "SIGKILL");
+          } catch {
+            /* group already gone */
+          }
         }
       }
       closeFallback = setTimeout(() => {
@@ -252,16 +283,7 @@ const spawnDetached: SpawnAgy = (file, args, opts) => {
     wait: () => done,
     kill: (signal) => {
       if (child.pid === undefined) return;
-      try {
-        process.kill(-child.pid, signal); // whole process group
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === "ESRCH") return;
-        try {
-          child.kill(signal);
-        } catch {
-          // already gone
-        }
-      }
+      killProcessGroup(child.pid, signal, () => child.kill(signal));
     },
   };
 };
@@ -301,7 +323,8 @@ export function sweepStaleLogs(dir: string = tmpdir()): void {
     if (!pid || Number(pid) === process.pid || isRunning(Number(pid))) continue;
     const full = path.join(dir, name);
     try {
-      if (statSync(full).uid !== process.getuid?.()) continue;
+      const uid = process.getuid?.();
+      if (uid !== undefined && statSync(full).uid !== uid) continue;
       rmSync(full, { recursive: true, force: true });
     } catch {
       // Gone already, or not ours to remove.
